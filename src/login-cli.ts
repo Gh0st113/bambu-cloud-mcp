@@ -48,7 +48,7 @@ function ask(question: string, muted = false): Promise<string> {
 
 async function main() {
   console.log("=== Bambu Lab cloud login ===\n");
-  const regionInput = (await ask("Region [US]/China: ")) || "US";
+  const regionInput = (await ask("Region [US/EU]/China: ")) || "US";
   const region = regionInput.toLowerCase().startsWith("ch") ? "China" : "US";
   const email = await ask("Bambu account email: ");
   console.log(

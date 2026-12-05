@@ -12,6 +12,7 @@ import { resolveLanAccess } from "../dist/lan-access.js";
 import { parse3mfBuffer, buildAmsMapping } from "../dist/tools/print-control.js";
 import { BambuMQTTClient } from "../dist/mqtt-client.js";
 import { loadConfig, saveConfig, getConfigPath } from "../dist/config.js";
+import { baseHeaders } from "../dist/bambu-cloud.js";
 
 /** Build a valid minimal ZIP archive in memory (supports stored method 0 and deflateRaw method 8). */
 function buildZip(entries) {
@@ -222,4 +223,14 @@ test("config saves and loads printers.json cleanly", () => {
   assert.equal(typeof getConfigPath(), "string");
   assert.equal(typeof loadConfig, "function");
   assert.equal(typeof saveConfig, "function");
+});
+
+test("bambu-cloud uses current agent headers and omits Content-Type on GET requests", () => {
+  const postHdrs = baseHeaders(true);
+  assert.equal(postHdrs["User-Agent"], "bambu_network_agent/02.00.00.00");
+  assert.equal(postHdrs["Content-Type"], "application/json");
+
+  const getHdrs = baseHeaders(false);
+  assert.equal(getHdrs["User-Agent"], "bambu_network_agent/02.00.00.00");
+  assert.equal(getHdrs["Content-Type"], undefined);
 });
