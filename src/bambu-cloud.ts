@@ -21,22 +21,25 @@ function apiHost(region?: string): string {
     : API_HOST_GLOBAL;
 }
 
-// Headers mimicking the Bambu network agent — required or Cloudflare 403s.
-function baseHeaders(): Record<string, string> {
-  return {
-    "User-Agent": "bambu_network_agent/01.09.05.01",
+// Headers mimicking the Bambu network agent — current agent version required or Cloudflare 403s.
+export function baseHeaders(includeJsonContentType = true): Record<string, string> {
+  const headers: Record<string, string> = {
+    "User-Agent": "bambu_network_agent/02.00.00.00",
     "X-BBL-Client-Name": "OrcaSlicer",
     "X-BBL-Client-Type": "slicer",
-    "X-BBL-Client-Version": "01.09.05.01",
+    "X-BBL-Client-Version": "02.00.00.00",
     "X-BBL-Language": "en-US",
     "X-BBL-OS-Type": "linux",
     "X-BBL-OS-Version": "6.2.0",
-    "X-BBL-Agent-Version": "01.09.05.01",
+    "X-BBL-Agent-Version": "02.00.00.00",
     "X-BBL-Executable-info": "{}",
     "X-BBL-Agent-OS-Type": "linux",
-    "Content-Type": "application/json",
     Accept: "application/json",
   };
+  if (includeJsonContentType) {
+    headers["Content-Type"] = "application/json";
+  }
+  return headers;
 }
 
 export interface LoginResult {
@@ -255,7 +258,7 @@ export async function getAccountUsername(
     `${apiHost(region)}/v1/design-user-service/my/preference`,
     {
       method: "GET",
-      headers: { ...baseHeaders(), Authorization: `Bearer ${accessToken}` },
+      headers: { ...baseHeaders(false), Authorization: `Bearer ${accessToken}` },
     },
   );
   const text = await res.text();
@@ -284,7 +287,7 @@ export async function listDevices(
 ): Promise<CloudDevice[]> {
   const res = await fetch(`${apiHost(region)}/v1/iot-service/api/user/bind`, {
     method: "GET",
-    headers: { ...baseHeaders(), Authorization: `Bearer ${accessToken}` },
+    headers: { ...baseHeaders(false), Authorization: `Bearer ${accessToken}` },
   });
   const text = await res.text();
   if (!res.ok) {
