@@ -3,6 +3,8 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { FleetManager } from "../fleet-manager.js";
 import * as ftp from "../ftp-client.js";
 import * as path from "path";
+import { resolveLanAccess } from "../lan-access.js";
+import { resolveSafeLocalPath, sanitizeRemotePath } from "../path-safety.js";
 
 export function registerFileTools(
   server: McpServer,
@@ -24,16 +26,20 @@ export function registerFileTools(
         ),
     },
     async ({ printer, path: remotePath }) => {
-      const dir = remotePath || "/";
+      let dir: string;
+      try {
+        dir = sanitizeRemotePath(remotePath || "/");
+      } catch (err: any) {
+        return {
+          content: [{ type: "text" as const, text: err.message }],
+        };
+      }
       const printers = fleet.resolvePrinters(printer);
 
       const results = await Promise.allSettled(
         printers.map(async (conn) => {
-          const files = await ftp.listFiles(
-            conn.config.host,
-            conn.config.accessCode,
-            dir,
-          );
+          const { host, accessCode } = await resolveLanAccess(conn);
+          const files = await ftp.listFiles(host, accessCode, dir);
 
           if (files.length === 0) {
             return printers.length > 1
@@ -51,7 +57,9 @@ export function registerFileTools(
               f.type === "directory"
                 ? "<DIR>"
                 : formatSize(f.size);
-            return `| ${f.name} | ${sizeStr} | ${f.date} | ${f.type} |`;
+            const safeName = f.name.replace(/[\r\n|]/g, " ");
+            const safeDate = f.date.replace(/[\r\n|]/g, " ");
+            return `| ${safeName} | ${sizeStr} | ${safeDate} | ${f.type} |`;
           });
 
           return `${header}| Name | Size | Modified | Type |\n|------|------|----------|------|\n${rows.join("\n")}`;
@@ -89,38 +97,36 @@ export function registerFileTools(
         ),
     },
     async ({ printer, local_path, remote_path }) => {
-      const ext = path.extname(local_path).toLowerCase();
+      let safeLocalPath: string;
+      let safeRemotePath: string | undefined;
+      try {
+        safeLocalPath = resolveSafeLocalPath(local_path, { mustExist: true });
+        if (remote_path !== undefined) {
+          safeRemotePath = sanitizeRemotePath(remote_path);
+        }
+      } catch (err: any) {
+        return {
+          content: [{ type: "text" as const, text: err.message }],
+        };
+      }
+
+      const ext = path.extname(safeLocalPath).toLowerCase();
       const allowed = [".3mf", ".gcode", ".stl"];
       if (!allowed.includes(ext)) {
         return {
           content: [
             {
               type: "text" as const,
-              text: `Only ${allowed.join(", ")} files can be uploaded. Got: ${ext}`,
-            },
-          ],
-        };
-      }
-
-      if (local_path.includes("..")) {
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: "Path traversal not allowed.",
+              text: `Only ${allowed.join(", ")} files can be uploaded. Got: ${ext || "(none)"}`,
             },
           ],
         };
       }
 
       return fleet.executeOnPrinters(printer, async (conn) => {
-        await ftp.uploadFile(
-          conn.config.host,
-          conn.config.accessCode,
-          local_path,
-          remote_path,
-        );
-        const filename = path.basename(local_path);
+        const { host, accessCode } = await resolveLanAccess(conn);
+        await ftp.uploadFile(host, accessCode, safeLocalPath, safeRemotePath);
+        const filename = path.basename(safeLocalPath);
         return `Uploaded ${filename} to ${conn.config.name || conn.config.id}.`;
       });
     },
@@ -139,24 +145,29 @@ export function registerFileTools(
         .describe("Path of the file to delete on the printer (e.g. '/model.3mf')"),
     },
     async ({ printer, remote_path }) => {
-      if (remote_path.includes("..")) {
+      let safeRemotePath: string;
+      try {
+        safeRemotePath = sanitizeRemotePath(remote_path);
+      } catch (err: any) {
+        return {
+          content: [{ type: "text" as const, text: err.message }],
+        };
+      }
+      if (safeRemotePath === "/") {
         return {
           content: [
             {
               type: "text" as const,
-              text: "Path traversal not allowed.",
+              text: "Refusing to delete SD card root '/'.",
             },
           ],
         };
       }
 
       return fleet.executeOnPrinters(printer, async (conn) => {
-        await ftp.deleteFile(
-          conn.config.host,
-          conn.config.accessCode,
-          remote_path,
-        );
-        return `Deleted ${remote_path}.`;
+        const { host, accessCode } = await resolveLanAccess(conn);
+        await ftp.deleteFile(host, accessCode, safeRemotePath);
+        return `Deleted ${safeRemotePath}.`;
       });
     },
   );
@@ -177,14 +188,14 @@ export function registerFileTools(
         .describe("Local path to save the downloaded file"),
     },
     async ({ printer, remote_path, local_path }) => {
-      if (remote_path.includes("..") || local_path.includes("..")) {
+      let safeRemotePath: string;
+      let safeLocalPath: string;
+      try {
+        safeRemotePath = sanitizeRemotePath(remote_path);
+        safeLocalPath = resolveSafeLocalPath(local_path, { mustExist: false });
+      } catch (err: any) {
         return {
-          content: [
-            {
-              type: "text" as const,
-              text: "Path traversal not allowed.",
-            },
-          ],
+          content: [{ type: "text" as const, text: err.message }],
         };
       }
 
@@ -202,17 +213,13 @@ export function registerFileTools(
 
       const conn = printers[0];
       try {
-        await ftp.downloadFile(
-          conn.config.host,
-          conn.config.accessCode,
-          remote_path,
-          local_path,
-        );
+        const { host, accessCode } = await resolveLanAccess(conn);
+        await ftp.downloadFile(host, accessCode, safeRemotePath, safeLocalPath);
         return {
           content: [
             {
               type: "text" as const,
-              text: `Downloaded ${remote_path} to ${local_path}.`,
+              text: `Downloaded ${safeRemotePath} to ${safeLocalPath}.`,
             },
           ],
         };

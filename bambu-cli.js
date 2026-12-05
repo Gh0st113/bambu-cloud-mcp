@@ -6,7 +6,7 @@
 
 import { BambuMQTTClient } from "./dist/mqtt-client.js";
 import { loadCloud, mqttHostForRegion } from "./dist/cloud-store.js";
-import { loadConfig } from "./dist/config.js";
+import { getConfigPath, loadConfig } from "./dist/config.js";
 
 // ANSI helpers — drop-in replacement for chalk (no npm dependency)
 const ANSI = {
@@ -535,13 +535,13 @@ async function main() {
     process.exit(1);
   }
 
-  console.log(D(`Config: ${process.env.HOME}/.bambu-mcp/printers.json (${printers.length} printer(s))`));
+  console.log(D(`Config: ${getConfigPath()} (${printers.length} printer(s))`));
 
   const cloud = loadCloud();
   const cloudPrinters = printers.filter((p) => p.mode === "cloud");
   if (cloudPrinters.length > 0 && !cloud) {
     console.log(R("Cloud printers found but no cloud credentials (cloud.json)."));
-    console.log(D("Run: cd /Users/dylan/tools/bambu-mcp && npm run login"));
+    console.log(D("Run: npm run login"));
     process.exit(1);
   }
 
@@ -567,7 +567,8 @@ async function main() {
       const raw = args.command === "speed" ? "" : args.command; // not used; speed subcommand has no arg here
       // speed expects the level as a positional arg — re-check parseArgs: we only captured command "speed"
       // The level must be passed as a second positional. Since parseArgs only sets command, handle here:
-      const levelArg = process.argv.slice(2).find((a) => !["speed", "-p", "--printer", "-j", "--json", "-h", "--help"].includes(a) && !args.printer.includes(a));
+      const printerFilter = args.printer || "";
+      const levelArg = process.argv.slice(2).find((a) => !["speed", "-p", "--printer", "-j", "--json", "-h", "--help"].includes(a) && a !== printerFilter);
       if (!levelArg || !["1", "2", "3", "4", "off"].includes(levelArg)) {
         console.log(R("speed command requires a level: 1, 2, 3, 4, or off"));
         console.log(D("Example: node bambu-cli.js speed 3"));
