@@ -1,15 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { FleetManager } from "../fleet-manager.js";
-
-const BLOCKED_GCODE_PREFIXES = [
-  "M112", // Emergency stop
-  "M502", // Factory reset
-  "M500", // Save settings to EEPROM
-  "M501", // Load settings from EEPROM
-  "M997", // Firmware update
-  "M999", // Restart
-];
+import { validateGcodeCommand } from "../gcode-guard.js";
 
 export function registerGcodeTools(
   server: McpServer,
@@ -30,18 +22,16 @@ export function registerGcodeTools(
         ),
     },
     async ({ printer, command }) => {
-      const upper = command.trim().toUpperCase();
-      for (const prefix of BLOCKED_GCODE_PREFIXES) {
-        if (upper.startsWith(prefix)) {
-          return {
-            content: [
-              {
-                type: "text" as const,
-                text: `G-code '${prefix}' is blocked for safety. Blocked commands: ${BLOCKED_GCODE_PREFIXES.join(", ")}`,
-              },
-            ],
-          };
-        }
+      const error = validateGcodeCommand(command);
+      if (error) {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: error,
+            },
+          ],
+        };
       }
 
       return fleet.executeOnPrinters(printer, async (conn) => {

@@ -52,7 +52,8 @@ export class BambuMQTTClient {
         protocol: "mqtts",
         username: this.config.username,
         password: this.config.password,
-        rejectUnauthorized: false,
+        // Enforce TLS certificate verification for cloud brokers; LAN printers use self-signed certs.
+        rejectUnauthorized: this.isCloudBroker(),
         reconnectPeriod: 0,
         connectTimeout: 10000,
       };
@@ -60,22 +61,35 @@ export class BambuMQTTClient {
       this.client = mqtt.connect(options);
 
       this.client.on("connect", () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(overallTimeout);
+        const client = this.client;
         this.connected = true;
-        this.client!.options.reconnectPeriod = 5000;
+        if (client) {
+          client.options.reconnectPeriod = 5000;
+        }
 
         const reportTopic = `device/${this.config.deviceId}/report`;
-        this.client!.subscribe(reportTopic, (err) => {
+        client?.subscribe(reportTopic, (err) => {
           if (err) {
             console.error(`Failed to subscribe to ${reportTopic}:`, err);
-            reject(err);
+            this.connected = false;
+            if (!settled) {
+              settled = true;
+              clearTimeout(overallTimeout);
+              try {
+                client?.end(true);
+              } catch {}
+              if (this.client === client) this.client = null;
+              reject(err);
+            }
           } else {
             console.error(
               `Connected to printer ${this.config.deviceId} at ${this.config.host}`,
             );
-            resolve();
+            if (!settled) {
+              settled = true;
+              clearTimeout(overallTimeout);
+              resolve();
+            }
           }
         });
       });
@@ -153,9 +167,19 @@ export class BambuMQTTClient {
     return (this.sequenceId++).toString();
   }
 
-  private isH2D(): boolean {
+  private isCloudBroker(): boolean {
+    const host = (this.config.host || "").toLowerCase().trim().replace(/\.+$/, "");
+    return /(^|\.)bambulab\.(com|cn)$/.test(host);
+  }
+
+  private isDualNozzle(): boolean {
     const model = (this.config.model || "").toUpperCase().trim();
-    return ["H2D", "H2D PRO", "H2DPRO", "H2C", "H2S"].includes(model);
+    return ["H2D", "H2D PRO", "H2DPRO"].includes(model);
+  }
+
+  private usesFtpUrl(): boolean {
+    const model = (this.config.model || "").toUpperCase().trim();
+    return ["H2D", "H2D PRO", "H2DPRO", "H2C", "H2S", "P2S", "P2P", "P3C", "P3S"].includes(model);
   }
 
   private async sendCommand(
@@ -164,7 +188,8 @@ export class BambuMQTTClient {
     waitForResponse = true,
   ): Promise<any> {
     return new Promise((resolve, reject) => {
-      if (!this.client || !this.connected) {
+      const client = this.client;
+      if (!client || !this.connected) {
         reject(new Error("MQTT client not connected"));
         return;
       }
@@ -182,38 +207,50 @@ export class BambuMQTTClient {
       };
 
       if (!waitForResponse) {
-        this.client.publish(topic, JSON.stringify(message), (err) => {
+        client.publish(topic, JSON.stringify(message), (err) => {
           if (err) reject(err);
           else resolve({ sent: true, command });
         });
         return;
       }
 
+      let done = false;
+      const cleanup = () => {
+        done = true;
+        clearTimeout(timer);
+        client.removeListener("message", responseHandler);
+      };
+
       const responseHandler = (_receivedTopic: string, payload: Buffer) => {
+        if (done) return;
         try {
           const response = JSON.parse(payload.toString());
           const responseData = response[type];
-          if (responseData && responseData.sequence_id === sequenceId) {
-            this.client!.removeListener("message", responseHandler);
-            clearTimeout(timer);
+          if (
+            responseData &&
+            responseData.sequence_id != null &&
+            String(responseData.sequence_id) === sequenceId
+          ) {
+            cleanup();
             resolve(responseData);
           }
         } catch {}
       };
 
-      this.client.on("message", responseHandler);
+      const timer = setTimeout(() => {
+        if (done) return;
+        cleanup();
+        reject(new Error(`Command '${command}' timed out after 10s`));
+      }, 10000);
 
-      this.client.publish(topic, JSON.stringify(message), (err) => {
-        if (err) {
-          this.client!.removeListener("message", responseHandler);
+      client.on("message", responseHandler);
+
+      client.publish(topic, JSON.stringify(message), (err) => {
+        if (err && !done) {
+          cleanup();
           reject(err);
         }
       });
-
-      const timer = setTimeout(() => {
-        this.client!.removeListener("message", responseHandler);
-        reject(new Error(`Command '${command}' timed out after 10s`));
-      }, 10000);
     });
   }
 
@@ -325,15 +362,16 @@ export class BambuMQTTClient {
     const plate = options.plate || 1;
     const useAms = options.use_ams !== false;
     const amsMapping = options.ams_mapping || [0];
-    const h2d = this.isH2D();
+    const ftpUrlModel = this.usesFtpUrl();
+    const dualNozzle = this.isDualNozzle();
 
     let url: string;
-    if (h2d) {
-      const dir = (options.path || "/").replace(/\/$/, "");
+    if (ftpUrlModel) {
+      const dir = (options.path || "").replace(/^\/+|\/+$/g, "");
       url = dir ? `ftp:///${dir}/${options.file}` : `ftp:///${options.file}`;
     } else {
-      const dir = (options.path || "/cache/").replace(/\/$/, "");
-      url = `file:///sdcard${dir}/${options.file}`;
+      const dir = (options.path || "/cache").replace(/^\/+|\/+$/g, "");
+      url = dir ? `file:///sdcard/${dir}/${options.file}` : `file:///sdcard/${options.file}`;
     }
 
     const params: Record<string, any> = {
@@ -354,12 +392,12 @@ export class BambuMQTTClient {
       ams_mapping: amsMapping,
     };
 
-    // H2D-specific handling
-    if (h2d) {
+    if (dualNozzle || options.nozzle_offset_cali !== undefined) {
       // nozzle_offset_cali: 0=off, 1=on, 2=auto (dual nozzle alignment check)
       params.nozzle_offset_cali = options.nozzle_offset_cali ? 1 : 0;
-    } else {
-      // HA integration doesn't send file/md5 for H2D
+    }
+    if (!ftpUrlModel) {
+      // Older models (A1/P1/X1) include top-level file field alongside file:///sdcard URL
       params.file = options.file;
     }
 

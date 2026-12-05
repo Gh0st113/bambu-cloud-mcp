@@ -188,16 +188,27 @@ export async function loginWithCode(
 export async function loginWithTfa(
   tfaKey: string,
   tfaCode: string,
+  region?: string,
 ): Promise<LoginResult> {
   // The TFA endpoint lives on the www host and returns the token in a cookie.
-  const res = await fetch("https://bambulab.com/api/sign-in/tfa", {
+  const webHost = (region || "").toLowerCase().startsWith("china")
+    ? "https://bambulab.cn"
+    : "https://bambulab.com";
+  const res = await fetch(`${webHost}/api/sign-in/tfa`, {
     method: "POST",
     headers: baseHeaders(),
     body: JSON.stringify({ tfaKey, tfaCode }),
     redirect: "manual",
   });
-  const setCookie = res.headers.get("set-cookie") || "";
-  const match = /token=([^;]+)/.exec(setCookie);
+  const cookies =
+    typeof res.headers.getSetCookie === "function"
+      ? res.headers.getSetCookie()
+      : [res.headers.get("set-cookie") || ""];
+  let match: RegExpExecArray | null = null;
+  for (const cookie of cookies) {
+    match = /(?:^|;\s*)token=([^;]+)/.exec(cookie);
+    if (match) break;
+  }
   if (!match) {
     const text = await res.text();
     return {
@@ -205,7 +216,12 @@ export async function loginWithTfa(
       message: `TFA did not return a token (HTTP ${res.status}). ${text.slice(0, 160)}`,
     };
   }
-  const accessToken = decodeURIComponent(match[1]);
+  let accessToken: string;
+  try {
+    accessToken = decodeURIComponent(match[1]);
+  } catch {
+    accessToken = match[1];
+  }
   const info = deriveTokenInfo(accessToken);
   return {
     status: "success",

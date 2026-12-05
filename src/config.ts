@@ -22,7 +22,12 @@ export function loadConfig(): AppConfig {
 
 export function saveConfig(config: AppConfig): void {
   fs.mkdirSync(CONFIG_DIR, { recursive: true });
-  fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
+  const tmpFile = `${CONFIG_FILE}.tmp-${process.pid}`;
+  fs.writeFileSync(tmpFile, JSON.stringify(config, null, 2), { mode: 0o600 });
+  fs.renameSync(tmpFile, CONFIG_FILE);
+  try {
+    fs.chmodSync(CONFIG_FILE, 0o600);
+  } catch {}
 }
 
 export function addPrinterToConfig(printer: PrinterConfig): void {

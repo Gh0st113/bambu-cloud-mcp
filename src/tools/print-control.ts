@@ -1,63 +1,78 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { FleetManager } from "../fleet-manager.js";
+import type { FleetManager, PrinterConnection } from "../fleet-manager.js";
 import { downloadFile } from "../ftp-client.js";
-import { execSync } from "child_process";
+import { resolveLanAccess } from "../lan-access.js";
+import { sanitizeRemotePath } from "../path-safety.js";
+import { parseZipEntries, readZipEntry } from "../zip-reader.js";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "os";
 import { join } from "path";
-import { unlinkSync, readFileSync } from "fs";
+import { unlinkSync, readFileSync, statSync } from "fs";
 
-interface PlateInfo {
+export interface PlateInfo {
   plate: number;
   filament_colors: string[];
   filament_ids: number[];
 }
 
-// Cache 3MF analysis results keyed by remote path to avoid re-downloading
+// Cache 3MF analysis results keyed by printer ID + remote path
 const plateInfoCache = new Map<string, { info: PlateInfo; timestamp: number }>();
 const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 
+export function parse3mfBuffer(buf: Buffer): PlateInfo | undefined {
+  const entries = parseZipEntries(buf);
+  const plates: number[] = [];
+  for (const entry of entries) {
+    const match = /^Metadata\/plate_(\d+)\.gcode$/.exec(entry.name);
+    if (match) {
+      plates.push(parseInt(match[1], 10));
+    }
+  }
+  plates.sort((a, b) => a - b);
+  if (plates.length === 0) return undefined;
+
+  const plate = plates[0];
+  let filamentColors: string[] = [];
+  let filamentIds: number[] = [];
+
+  try {
+    const jsonBuf = readZipEntry(buf, `Metadata/plate_${plate}.json`);
+    if (jsonBuf) {
+      const meta = JSON.parse(jsonBuf.toString("utf-8"));
+      filamentColors = meta.filament_colors || [];
+      filamentIds = meta.filament_ids || [];
+    }
+  } catch {}
+
+  return { plate, filament_colors: filamentColors, filament_ids: filamentIds };
+}
+
 /**
  * Detect which plate has gcode and read its filament metadata from the 3MF.
- * Results are cached to avoid redundant downloads when printing the same
- * file across multiple printers.
+ * Results are cached per printer + remote path to avoid redundant downloads.
  */
 async function detect3mfInfo(
-  host: string,
-  accessCode: string,
+  conn: PrinterConnection,
   remotePath: string,
 ): Promise<PlateInfo | undefined> {
-  // Check cache first (keyed by filename, not host, since plate info is the same)
-  const cacheKey = remotePath;
+  const safeRemote = sanitizeRemotePath(remotePath);
+  const cacheKey = `${conn.config.id}:${safeRemote}`;
   const cached = plateInfoCache.get(cacheKey);
   if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
     return cached.info;
   }
 
-  const tmp = join(tmpdir(), `bambu-mcp-${Date.now()}.3mf`);
+  const tmp = join(tmpdir(), `bambu-mcp-${randomUUID()}.3mf`);
   try {
-    await downloadFile(host, accessCode, remotePath, tmp);
-    const output = execSync(`unzip -l "${tmp}"`, { encoding: "utf-8" });
-    const matches = output.matchAll(/Metadata\/plate_(\d+)\.gcode\b/g);
-    const plates = Array.from(matches, (m) => parseInt(m[1], 10)).sort(
-      (a, b) => a - b,
-    );
-    if (plates.length === 0) return undefined;
-
-    const plate = plates[0];
-    let filamentColors: string[] = [];
-    let filamentIds: number[] = [];
-
-    try {
-      const json = execSync(`unzip -p "${tmp}" "Metadata/plate_${plate}.json"`, {
-        encoding: "utf-8",
-      });
-      const meta = JSON.parse(json);
-      filamentColors = meta.filament_colors || [];
-      filamentIds = meta.filament_ids || [];
-    } catch {}
-
-    const info = { plate, filament_colors: filamentColors, filament_ids: filamentIds };
+    const { host, accessCode } = await resolveLanAccess(conn);
+    await downloadFile(host, accessCode, safeRemote, tmp);
+    const MAX_3MF_BYTES = 128 * 1024 * 1024;
+    if (statSync(tmp).size > MAX_3MF_BYTES) {
+      return undefined;
+    }
+    const info = parse3mfBuffer(readFileSync(tmp));
+    if (!info) return undefined;
     plateInfoCache.set(cacheKey, { info, timestamp: Date.now() });
     return info;
   } catch {
@@ -75,7 +90,7 @@ async function detect3mfInfo(
  * corresponds to a slicer filament slot, and the value is the global
  * AMS tray index (AMS0: 0-3, AMS1: 4-7, etc.).
  */
-function buildAmsMapping(
+export function buildAmsMapping(
   filamentColors: string[],
   filamentIds: number[],
   amsStatus: any,
@@ -96,15 +111,22 @@ function buildAmsMapping(
     }
   }
 
-  // For each filament color in the 3MF, find the matching AMS tray
-  const maxId = Math.max(...filamentIds);
+  // Validate filamentIds/filamentColors against crafted 3MF JSON OOM
+  const validIds = filamentIds.filter(
+    (id) => Number.isInteger(id) && id >= 0 && id <= 63,
+  );
+  if (validIds.length === 0 || filamentColors.length > 64) return undefined;
+
+  const maxId = Math.max(...validIds);
   const mapping = Array.from({ length: maxId + 1 }, (_, i) => i);
 
-  for (let i = 0; i < filamentColors.length; i++) {
-    const needed = filamentColors[i].replace("#", "").toUpperCase();
+  for (let i = 0; i < filamentColors.length && i < filamentIds.length; i++) {
+    const fid = filamentIds[i];
+    if (!Number.isInteger(fid) || fid < 0 || fid > maxId) continue;
+    const needed = String(filamentColors[i] || "").replace("#", "").toUpperCase();
     const match = trays.find((t) => t.color === needed);
-    if (match && i < filamentIds.length) {
-      mapping[filamentIds[i]] = match.globalIndex;
+    if (match) {
+      mapping[fid] = match.globalIndex;
     }
   }
 
@@ -244,18 +266,18 @@ export function registerPrintControlTools(
       nozzle_offset_cali,
     }) => {
       return fleet.executeOnPrinters(printer, async (conn) => {
+        if (!file || /[/\\]|\.\./.test(file)) {
+          throw new Error(`Invalid filename: '${file}'. Put directories in 'path', not 'file'.`);
+        }
+        const dir = path ? sanitizeRemotePath(path) : undefined;
         // Auto-detect plate and AMS mapping for 3MF files when not specified
         let resolvedPlate = plate;
         let resolvedAmsMapping = ams_mapping;
         const needs3mfDetection =
           file.toLowerCase().endsWith(".3mf") && (!plate || !ams_mapping);
         if (needs3mfDetection) {
-          const remotePath = `${(path || "/").replace(/\/$/, "")}/${file}`;
-          const info = await detect3mfInfo(
-            conn.config.host,
-            conn.config.accessCode,
-            remotePath,
-          );
+          const remotePath = `${(dir || "/").replace(/\/$/, "")}/${file}`;
+          const info = await detect3mfInfo(conn, remotePath);
           if (info) {
             if (!plate) resolvedPlate = info.plate;
             if (!ams_mapping) {
@@ -272,7 +294,7 @@ export function registerPrintControlTools(
 
         const result = await conn.mqtt.printFile({
           file,
-          path,
+          path: dir,
           plate: resolvedPlate,
           ams_mapping: resolvedAmsMapping,
           bed_type,
@@ -285,11 +307,13 @@ export function registerPrintControlTools(
           nozzle_offset_cali,
         });
         const resultStr = JSON.stringify(result);
+        const resVal = typeof result?.result === "string" ? result.result : "";
+        const reasonVal = typeof result?.reason === "string" ? result.reason : "";
         const isFail =
-          result?.result?.toUpperCase() === "FAIL" ||
-          (result?.reason && result.reason.toLowerCase() !== "success") ||
-          result?.error ||
-          (result?.result && result.result.toLowerCase() !== "success");
+          resVal.toUpperCase() === "FAIL" ||
+          (reasonVal && reasonVal.toLowerCase() !== "success") ||
+          Boolean(result?.error) ||
+          (resVal && resVal.toLowerCase() !== "success");
         if (isFail) {
           return `Failed to start print: ${resultStr}`;
         }
@@ -330,18 +354,18 @@ export function registerPrintControlTools(
             );
           }
 
+          if (!job.file || /[/\\]|\.\./.test(job.file)) {
+            throw new Error(`Invalid filename: '${job.file}'.`);
+          }
+          const dir = job.path ? sanitizeRemotePath(job.path) : undefined;
           let resolvedPlate = job.plate;
           let resolvedAmsMapping = job.ams_mapping;
           const needs3mfDetection =
             job.file.toLowerCase().endsWith(".3mf") &&
             (!job.plate || !job.ams_mapping);
           if (needs3mfDetection) {
-            const remotePath = `${(job.path || "/").replace(/\/$/, "")}/${job.file}`;
-            const info = await detect3mfInfo(
-              conn.config.host,
-              conn.config.accessCode,
-              remotePath,
-            );
+            const remotePath = `${(dir || "/").replace(/\/$/, "")}/${job.file}`;
+            const info = await detect3mfInfo(conn, remotePath);
             if (info) {
               if (!job.plate) resolvedPlate = info.plate;
               if (!job.ams_mapping) {
@@ -357,16 +381,18 @@ export function registerPrintControlTools(
 
           const result = await conn.mqtt.printFile({
             file: job.file,
-            path: job.path,
+            path: dir,
             plate: resolvedPlate,
             ams_mapping: resolvedAmsMapping,
           });
           const resultStr = JSON.stringify(result);
+          const resVal = typeof result?.result === "string" ? result.result : "";
+          const reasonVal = typeof result?.reason === "string" ? result.reason : "";
           const isFail =
-            result?.result?.toUpperCase() === "FAIL" ||
-            (result?.reason && result.reason.toLowerCase() !== "success") ||
-            result?.error ||
-            (result?.result && result.result.toLowerCase() !== "success");
+            resVal.toUpperCase() === "FAIL" ||
+            (reasonVal && reasonVal.toLowerCase() !== "success") ||
+            Boolean(result?.error) ||
+            (resVal && resVal.toLowerCase() !== "success");
           if (isFail) {
             return `[${conn.config.name || job.printer}] Failed: ${resultStr}`;
           }

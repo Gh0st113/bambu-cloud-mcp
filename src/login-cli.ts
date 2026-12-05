@@ -90,7 +90,7 @@ async function main() {
   } else if (result.status === "tfa") {
     console.log("Account has two-factor (authenticator app) enabled.");
     const code = await ask("Enter your 6-digit 2FA code: ");
-    result = await loginWithTfa(result.tfaKey!, code);
+    result = await loginWithTfa(result.tfaKey!, code, region);
   }
 
   if (result.status !== "success" || !result.accessToken) {
