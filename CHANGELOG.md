@@ -11,8 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Pure Node.js ZIP/3MF parser (`src/zip-reader.ts`), removing the external `unzip` CLI dependency on Windows (#1).
 - LAN credential and IP resolver (`src/lan-access.ts`) enabling FTPS SD-card file operations on cloud-mode printers via live MQTT LAN IP detection (#1).
-- Automated Node.js test suite (`tests/hardening.test.mjs`) with `"pretest": "npm run build"` and end-to-end `InMemoryTransport` MCP tool registration, JSON Schema, and Zod v4 validation coverage across all 10 tool groups (#1, #5).
+- Automated Node.js test suite (`tests/hardening.test.mjs`) with `"pretest": "npm run build"`, portable directory test discovery (`node --test tests/`), and in-memory MCP protocol (`InMemoryTransport`) tool registration, JSON Schema, and Zod v4 validation coverage across all 10 tool groups (#1, #5, #7).
 - `CLAUDE.md` importing `AGENTS.md` for Claude Code compatibility (#3).
+
+### Changed
+
+- Synchronized `AGENTS.md`, `CONTRIBUTING.md`, and `README.md` with the test suite (`npm test`), `BAMBU_MCP_FILES_DIR` path-boundary variable, `P3C` support, new `src/` modules, and fork `gh` CLI target guidance (#7).
 
 ### Fixed
 
