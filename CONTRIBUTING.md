@@ -17,12 +17,13 @@ Useful scripts (from `package.json`):
 
 | Command | What it does |
 |---|---|
-| `npm run build` | Compile TypeScript to `dist/`. |
+| `npm run build` | Compile TypeScript (`strict` mode) to `dist/`. |
+| `npm test` | Run `pretest` (`npm run build`) and execute the Node.js test suite under `tests/`. |
 | `npm run dev` | `tsc --watch` — recompile on save. |
 | `npm start` | Run the built server on stdio (`node dist/index.js`). |
-| `npm run login` | Interactive Bambu cloud login (writes `~/.bambu-mcp/cloud.json`). |
+| `npm run login` | Interactive Bambu cloud login (writes `cloud.json` in `~/.bambu-mcp` or `BAMBU_MCP_CONFIG_DIR`). |
 
-There is no automated test suite yet. Verify changes by building cleanly (`npm run build` with no errors — the project uses `strict` mode) and by running the server against a real printer or MCP client. If you add tests, wire them into a `test` script and mention it in your PR.
+Verify changes with `npm test` (which builds cleanly under `strict` mode and runs unit and in-memory MCP schema/validation tests) and, when touching MQTT, FTPS, or camera behavior, state whether you also tested against a physical printer.
 
 ### Testing against a client
 
@@ -39,7 +40,7 @@ Rebuild and restart the client session after changes.
 - TypeScript, ES modules, 2-space indentation, `strict` mode on. Keep it compiling under the existing `tsconfig.json`.
 - One file per tool group under `src/tools/`; register new tools with `server.tool(name, description, zodSchema, handler)` and wire the group into `src/index.ts`.
 - Give every tool a clear description and Zod-described parameters — the descriptions are what the AI assistant reads to decide when and how to call the tool.
-- Never log secrets. Credentials live only in `~/.bambu-mcp/` (git-ignored); don't commit `cloud.json`, `cameras.json`, or `printers.json`.
+- Never log secrets. Credentials live only in `~/.bambu-mcp/` (or `BAMBU_MCP_CONFIG_DIR` when overridden, git-ignored); don't commit `cloud.json`, `cameras.json`, or `printers.json`.
 
 ## Commit messages
 

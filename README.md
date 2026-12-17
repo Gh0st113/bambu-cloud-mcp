@@ -19,7 +19,7 @@ Most community Bambu MCP servers only do **LAN** control, or **read-only** cloud
 
 ## Supported printers
 
-- **Control (LAN + cloud):** A1, A1 Mini, P1P, P1S, X1C, X1E, H2D and other current models.
+- **Control (LAN + cloud):** A1, A1 Mini, P1P, P1S, P3C, X1C, X1E, H2D and other current models.
 - **Camera (LAN only):** A1, A1 Mini, P1P, P1S via the port-6000 chamber-image protocol. X1/H2 series use RTSP instead and aren't wired up yet — PRs welcome.
 
 ## Tools
@@ -75,6 +75,9 @@ All 31 tools, grouped by area:
 | `skip_objects` | Skip objects in a multi-object print |
 
 ### Files (LAN, FTPS)
+
+Requires LAN reachability to the printer on port `990` (works for both LAN-mode and cloud-mode printers when on the same network; local paths are restricted to `BAMBU_MCP_FILES_DIR`, defaulting to `~/Downloads`).
+
 | Tool | Description |
 |---|---|
 | `list_files` | List files on the printer's SD card |
@@ -116,7 +119,7 @@ This compiles TypeScript to `dist/`. The MCP entry point is `dist/index.js`.
 
 `bambu-cli.js` drives the same printers from a shell, with no MCP client and no
 server running. It reads the printer config and cloud credentials this server
-already stores, so once the MCP side is configured the CLI needs no setup.
+already stores, so once the MCP side is configured the CLI needs no setup (if you customized `BAMBU_MCP_CONFIG_DIR` in your MCP client, export the same variable in your shell).
 
 ```bash
 node bambu-cli.js                 # status of every registered printer
@@ -171,6 +174,7 @@ All are optional:
 | Variable | Purpose |
 |---|---|
 | `BAMBU_MCP_CONFIG_DIR` | Directory for runtime config and credentials. Default: `~/.bambu-mcp`. |
+| `BAMBU_MCP_FILES_DIR` | Allowed local base directory (or OS path-delimiter-separated list, `:` / `;`) for `upload_file` and `download_file`. Default: `~/Downloads`. |
 | `BAMBU_APP_PRIVATE_KEY` | Override the bundled X.509 private key used by `sign_message`. |
 | `BAMBU_APP_CERTIFICATE` | Override the bundled X.509 certificate used by `sign_message`. |
 
@@ -241,7 +245,11 @@ src/
   login-cli.ts        Interactive `npm run login`
   camera-client.ts    LAN chamber-image capture (TLS port 6000 → JPEG)
   camera-store.ts     ~/.bambu-mcp/cameras.json access-code store
-  ftp-client.ts       FTPS file operations
+  ftp-client.ts       FTPS file operations (implicit TLS port 990)
+  lan-access.ts       LAN IP and access-code resolver (LAN + cloud MQTT IP lookup)
+  path-safety.ts      BAMBU_MCP_FILES_DIR boundary and remote FTP path sanitization
+  gcode-guard.ts      Dangerous G-code command and temperature safety filter
+  zip-reader.ts       Pure Node.js ZIP / 3MF plate & filament metadata parser
   tools/              One file per tool group
 ```
 
@@ -257,7 +265,7 @@ All credentials stay **local** in `~/.bambu-mcp/` (`cloud.json`, `cameras.json`,
 
 ## Contributing
 
-Contributions are welcome — see [CONTRIBUTING.md](./CONTRIBUTING.md) for dev setup, build steps, and the Conventional Commits convention. If you're using an AI coding agent, [AGENTS.md](./AGENTS.md) has repo-specific notes.
+Contributions are welcome — see [CONTRIBUTING.md](./CONTRIBUTING.md) for dev setup, build/test steps, and the Conventional Commits convention, and [CHANGELOG.md](./CHANGELOG.md) for release history. If you're using an AI coding agent, [AGENTS.md](./AGENTS.md) has repo-specific notes.
 
 ## Credits
 
