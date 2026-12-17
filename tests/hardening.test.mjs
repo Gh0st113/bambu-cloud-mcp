@@ -13,6 +13,21 @@ import { parse3mfBuffer, buildAmsMapping } from "../dist/tools/print-control.js"
 import { BambuMQTTClient } from "../dist/mqtt-client.js";
 import { loadConfig, saveConfig, getConfigPath } from "../dist/config.js";
 import { baseHeaders } from "../dist/bambu-cloud.js";
+import { Client as FtpClient } from "basic-ftp";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { FleetManager } from "../dist/fleet-manager.js";
+import { registerManagementTools } from "../dist/tools/management.js";
+import { registerStatusTools } from "../dist/tools/status.js";
+import { registerPrintControlTools } from "../dist/tools/print-control.js";
+import { registerHardwareTools } from "../dist/tools/hardware.js";
+import { registerFileTools } from "../dist/tools/files.js";
+import { registerCameraTools } from "../dist/tools/camera.js";
+import { registerAmsTools } from "../dist/tools/ams.js";
+import { registerGcodeTools } from "../dist/tools/gcode.js";
+import { registerSigningTools } from "../dist/tools/signing.js";
+import { registerCloudTools } from "../dist/tools/cloud.js";
 
 /** Build a valid minimal ZIP archive in memory (supports stored method 0 and deflateRaw method 8). */
 function buildZip(entries) {
@@ -233,4 +248,77 @@ test("bambu-cloud uses current agent headers and omits Content-Type on GET reque
   const getHdrs = baseHeaders(false);
   assert.equal(getHdrs["User-Agent"], "bambu_network_agent/02.00.00.00");
   assert.equal(getHdrs["Content-Type"], undefined);
+});
+
+test("mcp-server registers all 10 tool groups, exports valid JSON Schemas, and validates Zod v4 inputs", async () => {
+  const server = new McpServer({ name: "bambu-farm-test", version: "1.0.0" });
+  const fleet = new FleetManager();
+
+  registerManagementTools(server, fleet);
+  registerStatusTools(server, fleet);
+  registerPrintControlTools(server, fleet);
+  registerHardwareTools(server, fleet);
+  registerFileTools(server, fleet);
+  registerCameraTools(server, fleet);
+  registerAmsTools(server, fleet);
+  registerGcodeTools(server, fleet);
+  registerSigningTools(server);
+  registerCloudTools(server, fleet);
+
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test-client", version: "1.0.0" });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+  try {
+    const { tools } = await client.listTools();
+    const names = new Set(tools.map((t) => t.name));
+    for (const expected of [
+      "add_printer",
+      "get_status",
+      "start_prints",
+      "set_light",
+      "list_files",
+      "get_camera_frame",
+      "change_filament",
+      "send_gcode",
+      "sign_message",
+      "cloud_status",
+    ]) {
+      assert.ok(names.has(expected), `missing expected tool from group: ${expected}`);
+    }
+    for (const tool of tools) {
+      assert.equal(tool.inputSchema.type, "object", `tool ${tool.name} schema must be an object`);
+    }
+
+    const setLight = tools.find((t) => t.name === "set_light");
+    assert.deepEqual(setLight.inputSchema.properties?.mode?.enum, ["on", "off"]);
+
+    const startPrints = tools.find((t) => t.name === "start_prints");
+    assert.equal(startPrints.inputSchema.properties?.jobs?.type, "array");
+
+    const changeFilament = tools.find((t) => t.name === "change_filament");
+    assert.equal(changeFilament.inputSchema.properties?.target_temp?.minimum, 0);
+    assert.equal(changeFilament.inputSchema.properties?.target_temp?.maximum, 300);
+
+    const okCall = await client.callTool({ name: "send_gcode", arguments: { command: "M112" } });
+    assert.match(okCall.content[0].text, /blocked/i);
+
+    const badEnum = await client.callTool({ name: "set_light", arguments: { mode: "blink" } });
+    assert.equal(badEnum.isError, true);
+    assert.match(badEnum.content[0].text, /Input validation error|Invalid option|on|off/i);
+
+    const badRange = await client.callTool({
+      name: "change_filament",
+      arguments: { tray: 0, target_temp: 999 },
+    });
+    assert.equal(badRange.isError, true);
+    assert.match(badRange.content[0].text, /Input validation error|300/i);
+
+    const ftp = new FtpClient();
+    assert.equal(ftp.closed, true);
+    ftp.close();
+  } finally {
+    await client.close();
+    await server.close();
+  }
 });
